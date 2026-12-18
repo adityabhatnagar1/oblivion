@@ -1,0 +1,19 @@
+[package]
+name="oblivion"
+version="1.1.0"
+edition="2021"
+license="MIT"
+default-run="oblivion"
+
+[dependencies]
+miniquad="0.4.11"
+egui="0.31"
+egui-miniquad="0.16"
+serde = {version="1",features=["derive"]}
+serde_json="1"
+
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_HiDpi","Win32_System_LibraryLoader","Win32_System_Threading","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_Foundation","Win32_UI_Shell","Win32_Graphics_Gdi"] }
+[profile.release]
+strip="symbols"
