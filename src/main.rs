@@ -4,8 +4,12 @@ mod boot;
 mod edge;
 mod engine;
 mod keys;
+#[cfg(windows)]
+mod left;
 mod panel;
 mod profile;
+mod stabilization;
+mod suspension;
 use panel::ui;
 mod model;
 #[cfg(windows)]
@@ -25,6 +29,7 @@ const BG: Color32 = Color32::from_rgb(8, 9, 10);
 const PANEL: Color32 = Color32::from_rgb(20, 21, 22);
 #[derive(Clone)]
 struct State {
+    stab: stabilization::Control,
     page: usize,
     json: String,
     capture: u8,
@@ -63,6 +68,7 @@ impl State {
             ..Default::default()
         });
         Self {
+            stab: stabilization::Control::new(settings),
             settings,
             capture: 0,
             booting: false,
@@ -136,6 +142,7 @@ type Shared = Arc<Mutex<State>>;
 #[cfg(windows)]
 fn worker(shared: Shared) {
     let mut engine = engine::Engine::default();
+    let mut service = stabilization::Service::default();
     let mut previous = None;
     loop {
         let delay = {
@@ -145,12 +152,14 @@ fn worker(shared: Shared) {
             }
             let key = s.settings.toggle;
             let pressed = platform::down(keys::vk(key));
-            toggle(&mut s, &mut previous, pressed, platform::stop());
+            let emergency = platform::stop();
+            service.poll(&mut s, emergency);
+            toggle(&mut s, &mut previous, pressed, emergency);
             if s.armed {
                 engine.tick(&mut s, &mut platform::Windows);
             }
 
-            if s.armed {
+            if s.armed || s.stab.on {
                 4
             } else {
                 20
@@ -207,6 +216,7 @@ fn style(ctx: &Context) {
 struct App {
     shared: Shared,
     worker: Option<thread::JoinHandle<()>>,
+    display: stabilization::Display,
     edge: edge::Edge,
     gpu: Box<dyn mq::RenderingBackend>,
     gui: egui_miniquad::EguiMq,
@@ -233,6 +243,7 @@ impl Drop for App {
 impl mq::EventHandler for App {
     fn update(&mut self) {}
     fn draw(&mut self) {
+        if !stabilization::focused() { thread::sleep(Duration::from_millis(30)); }
         self.gpu
             .begin_default_pass(mq::PassAction::clear_color(0., 0., 0., 1.));
         self.gpu.end_render_pass();
@@ -242,10 +253,12 @@ impl mq::EventHandler for App {
                 return;
             };
             if self.worker.as_ref().is_some_and(|w| w.is_finished()) {
+                frame.stab.on = false;
                 frame.stop("Worker offline");
                 frame.page = 2;
                 frame.status = "Worker offline. Restart Oblivion.".into();
             }
+            let stab_before = frame.stab.clone();
             let was_armed = frame.armed;
             let changes = frame.changes;
             let session = frame.started;
@@ -260,6 +273,18 @@ impl mq::EventHandler for App {
             }
             if let Ok(mut state) = self.shared.lock() {
                 let now = Instant::now();
+                if state.stab != stab_before {
+                    frame.stab = state.stab.clone();
+                    frame.capture = state.capture;
+                } else if was_armed && state.armed && state.started == session {
+                    state.stab = frame.stab.clone();
+                }
+                if platform::stop() {
+                    frame.stab.on = false;
+                    state.stab.on = false;
+                    frame.armed = false;
+                    frame.capture = 0;
+                }
                 if !was_armed && !state.armed && state.started == session {
                     *state = frame;
                 } else if was_armed && state.armed && state.started == session {
@@ -284,6 +309,7 @@ impl mq::EventHandler for App {
         if let Some((armed, enabled)) = pulse {
             self.edge.update(armed, enabled);
         }
+        self.display.update(&self.shared);
         self.gui.draw(&mut *self.gpu);
         self.gpu.commit_frame();
     }
@@ -310,6 +336,7 @@ impl mq::EventHandler for App {
                 }
                 if k == mq::KeyCode::Escape {
                     s.capture = 0;
+                    s.stab.note.clear();
                     s.status.clear();
                     return;
                 }
@@ -318,6 +345,9 @@ impl mq::EventHandler for App {
                     n @ 65..=90 => n,
                     n @ 0xffbe..=0xffc8 => n - 0xffbe + 112,
                     _ => {
+                        if s.capture >= 3 {
+                            s.stab.note = "Reserved or unsupported key".into();
+                        }
                         s.status = "Use A-Z, 0-9 or F1-F11. Esc cancels.".into();
                         return;
                     }
@@ -357,10 +387,12 @@ fn main() {
             style(gui.egui_ctx());
             let mut initial = State::new();
             initial.booting = true;
+            let display = stabilization::Display::new(initial.stab.cfg);
             let shared = Arc::new(Mutex::new(initial));
             let state = shared.clone();
             let worker = Some(thread::spawn(move || worker(state)));
             Box::new(App {
+                display,
                 edge: edge::Edge::default(),
                 shared,
                 worker,

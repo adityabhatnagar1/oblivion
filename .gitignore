@@ -1,0 +1,20 @@
+# Rust and native builds
+/target/
+/dist/
+*.exe
+*.pdb
+*.obj
+*.o
+*.ppm
+
+# Local preferences
+/Oblivion.json
+/Stabilization.json
+/desktop.json
+*.tmp
+
+# Editors and OS
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db

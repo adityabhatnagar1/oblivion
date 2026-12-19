@@ -213,6 +213,9 @@ fn editor(u: &mut Ui, s: &mut State) {
         u.horizontal_wrapped(|u| {
             if u.button("Apply & save").clicked() {
                 match profile::decode(s.json.as_bytes()) {
+                    Ok(c) if s.stab.cfg.conflicts(c) => {
+                        s.status = "Key assigned to stabilization".into()
+                    }
                     Ok(c) => {
                         s.settings = c;
                         commit(s);
@@ -230,7 +233,7 @@ fn editor(u: &mut Ui, s: &mut State) {
                     Err(e) => s.status = e.to_string(),
                 }
             }
-            muted(u, "Paste a profile here. Output stays off while editing.");
+            muted(u, "Paste a profile here. Motion stays off. F12 stops both.");
         });
         ScrollArea::vertical().max_height(325.).show(u, |u| {
             u.add(
@@ -293,6 +296,10 @@ fn content(u: &mut Ui, s: &mut State) {
     u.add_space(6.);
     u.separator();
     u.add_space(6.);
+    if s.page == 3 {
+        suspension::page(u, s);
+        return;
+    }
     if s.page == 2 {
         editor(u, s);
     } else {
@@ -347,6 +354,10 @@ fn content(u: &mut Ui, s: &mut State) {
                     commit(s);
                 }
                 if u.button("Reset").clicked() {
+                    if s.stab.cfg.conflicts(Settings::default()) {
+                        s.status = "Rebind stabilization away from F8 and 8 first.".into();
+                        return;
+                    }
                     s.settings = Settings {
                         burst_ms: 0.,
                         ..Default::default()
@@ -417,7 +428,7 @@ fn header(u: &mut Ui, s: &mut State) {
         u.colored_label(INDIGO, "Discord  @sternenasche");
     });
     u.add_space(10.);
-    for (i, name) in [(0, "Motion"), (2, "JSON")] {
+    for (i, name) in [(0, "Motion"), (3, "Stabilization"), (2, "JSON")] {
         if u.add_enabled(
             i != 2 || !s.armed,
             Button::new(name).selected(s.page == i).corner_radius(8.),

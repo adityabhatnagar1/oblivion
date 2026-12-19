@@ -2,7 +2,7 @@
 use egui::*;
 #[test]
 fn panels() {
-    for page in 0..3 {
+    for page in 0..4 {
         let ctx = Context::default();
         crate::style(&ctx);
         let mut lab = crate::State::new();
@@ -41,7 +41,9 @@ fn panels() {
                 if den.abs() < 1e-6 {
                     continue;
                 }
-                let clip = Rect::from_points(&[a.pos, b.pos, c.pos]).intersect(item.clip_rect);
+                let clip = Rect::from_points(&[a.pos, b.pos, c.pos])
+                    .intersect(item.clip_rect)
+                    .intersect(Rect::from_min_size(Pos2::ZERO, vec2(960., 680.)));
                 for y in clip.top() as usize..(clip.bottom().ceil() as usize).min(680) {
                     for x in clip.left() as usize..(clip.right().ceil() as usize).min(960) {
                         let pt = pos2(x as f32 + 0.5, y as f32 + 0.5);
@@ -85,7 +87,7 @@ fn narrow_and_scaled() {
     for width in [420., 768., 960., 1280.] {
         let ctx = Context::default();
         crate::style(&ctx);
-        for page in [0, 2] {
+        for page in [0, 2, 3] {
             let mut state = crate::State::new();
             state.page = page;
             state.armed = page == 0;

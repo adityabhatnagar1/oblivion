@@ -35,6 +35,21 @@ pub fn bind(s: &mut State, k: u8) {
     if !valid(k) || s.armed || s.capture == 0 {
         return;
     }
+    if s.capture >= 3 {
+        let i = (s.capture - 3) as usize;
+        if i > 1 || [s.settings.toggle, s.settings.hotkey, s.stab.cfg.keys[1 - i]].contains(&k) {
+            s.stab.note = "Already assigned. Pick another key.".into();
+            return;
+        }
+        s.stab.cfg.keys[i] = k;
+        s.capture = 0;
+        s.stab.note.clear();
+        return;
+    }
+    if s.stab.cfg.keys.contains(&k) {
+        s.status = "Assigned to stabilization.".into();
+        return;
+    }
     let (target, other) = if s.capture == 1 {
         (&mut s.settings.toggle, s.settings.hotkey)
     } else {
