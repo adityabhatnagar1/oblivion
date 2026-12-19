@@ -1,6 +1,7 @@
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod boot;
+mod edge;
 mod engine;
 mod keys;
 mod panel;
@@ -36,8 +37,8 @@ struct State {
     quit: bool,
     started: Instant,
     heartbeat: Instant,
+    probe: Option<(Instant, [i32; 2])>,
     status: String,
-    notice: Option<String>,
     stats: engine::Stats,
     live: &'static str,
     last_stop: String,
@@ -62,7 +63,6 @@ impl State {
             ..Default::default()
         });
         Self {
-            notice: None,
             settings,
             capture: 0,
             booting: false,
@@ -78,6 +78,7 @@ impl State {
             quit: false,
             started: Instant::now(),
             heartbeat: Instant::now(),
+            probe: None,
             status,
             stats: Default::default(),
             live: "Disarmed",
@@ -88,17 +89,7 @@ impl State {
     }
     fn reverse(&mut self) {
         self.changes += 1;
-        let message = self.settings.reverse();
-        self.status = message.clone();
-        self.notice = Some(format!(
-            "{} {}",
-            if self.settings.vertical < 0. {
-                "⬆️"
-            } else {
-                "⬇️"
-            },
-            self.settings.direction()
-        ));
+        self.status = self.settings.reverse();
     }
     fn stop(&mut self, reason: &str) {
         self.armed = false;
@@ -108,7 +99,7 @@ impl State {
         self.live = "Disarmed";
     }
     fn arm(&mut self) {
-        if self.capture != 0 || self.booting || self.page == 2 {
+        if self.probe.is_some() || self.capture != 0 || self.booting || self.page == 2 {
             return;
         }
         if !self.settings.valid() {
@@ -120,7 +111,6 @@ impl State {
         self.armed = true;
         self.started = Instant::now();
         self.heartbeat = self.started;
-        self.notice = Some("⚡ Ready".into());
     }
 }
 fn toggle(s: &mut State, previous: &mut Option<(u8, bool)>, pressed: bool, stop: bool) {
@@ -134,11 +124,9 @@ fn toggle(s: &mut State, previous: &mut Option<(u8, bool)>, pressed: bool, stop:
     }
     if stop && s.armed {
         s.stop("F12 pressed");
-        s.notice = Some("🛑 Stopped".into());
     } else if edge && !stop {
         if s.armed {
             s.stop("Paused");
-            s.notice = Some("🌙 Paused".into());
         } else if s.heartbeat.elapsed() <= Duration::from_millis(700) && s.page != 2 {
             s.arm();
         }
@@ -219,7 +207,7 @@ fn style(ctx: &Context) {
 struct App {
     shared: Shared,
     worker: Option<thread::JoinHandle<()>>,
-    tray: platform::Tray,
+    edge: edge::Edge,
     gpu: Box<dyn mq::RenderingBackend>,
     gui: egui_miniquad::EguiMq,
 }
@@ -278,8 +266,7 @@ impl mq::EventHandler for App {
                     // Never copy an old snapshot over a worker stop, reversal or counter.
                     state.page = frame.page;
                     if !frame.armed {
-                        state.stop("Paused");
-                        state.notice = Some("🌙 Paused".into())
+                        state.stop("Paused")
                     } else if now.duration_since(state.heartbeat) > Duration::from_millis(700) {
                         state.stop("UI heartbeat exceeded 700 ms")
                     } else if changes != frame.changes {
@@ -289,18 +276,13 @@ impl mq::EventHandler for App {
                 state.heartbeat = now;
             }
         });
-        self.tray.capture();
-        let notice = self
+        let pulse = self
             .shared
             .lock()
             .ok()
-            .and_then(|mut state| state.notice.take());
-        if let Some(msg) = notice {
-            if !self.tray.show(&msg) {
-                if let Ok(mut state) = self.shared.lock() {
-                    state.status.push_str(" Windows notification unavailable.");
-                }
-            }
+            .map(|s| (s.armed, s.settings.edge_light));
+        if let Some((armed, enabled)) = pulse {
+            self.edge.update(armed, enabled);
         }
         self.gui.draw(&mut *self.gpu);
         self.gpu.commit_frame();
@@ -379,7 +361,7 @@ fn main() {
             let state = shared.clone();
             let worker = Some(thread::spawn(move || worker(state)));
             Box::new(App {
-                tray: platform::Tray::default(),
+                edge: edge::Edge::default(),
                 shared,
                 worker,
                 gpu,

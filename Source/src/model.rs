@@ -6,6 +6,8 @@ pub struct Settings {
     pub toggle: u8,
     #[serde(default = "yes")]
     pub tips: bool,
+    #[serde(default = "yes")]
+    pub edge_light: bool,
     pub version: u8,
     #[serde(default = "default_key")]
     pub hotkey: u8,
@@ -36,6 +38,7 @@ impl Default for Settings {
         Self {
             toggle: 119,
             tips: true,
+            edge_light: true,
             version: 1,
             hotkey: default_key(),
             horizontal: 0.,

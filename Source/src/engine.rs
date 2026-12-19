@@ -26,10 +26,20 @@ pub struct Poll {
     pub stop: bool,
     pub window: usize,
 }
+pub const RELEASED: u32 = u32::MAX - 1;
+pub const EMERGENCY: u32 = u32::MAX;
+pub fn output_error(code: u32) -> String {
+    match code {
+        EMERGENCY => "F12 pressed".into(),
+        0 => "Windows rejected movement. No error code returned.".into(),
+        _ => format!("Windows rejected movement (error {code})"),
+    }
+}
+pub const FOCUS_LOST: u32 = u32::MAX - 2;
 pub trait Desktop {
     fn now(&self) -> Instant;
     fn poll(&mut self, key: u8) -> Poll;
-    fn send(&mut self, d: [i32; 2]) -> Result<(), u32>;
+    fn send(&mut self, d: [i32; 2], _expected: usize) -> Result<(), u32>;
 }
 #[derive(Default)]
 pub struct Engine {
@@ -107,7 +117,7 @@ impl Engine {
             return;
         }
         if !self.ready && !s.running {
-            s.live = "Release left before a fresh press";
+            s.live = "Release before a fresh press";
             return;
         }
         if dt > Duration::from_millis(40) {
@@ -150,12 +160,24 @@ impl Engine {
                 return;
             }
             {
-                match io.send(d) {
+                match io.send(d, p.window) {
                     Ok(()) => {
                         s.stats.accepted += 1;
                         if s.stats.api.is_empty() {
                             s.stats.api = "1/1 accepted".into()
                         }
+                    }
+                    Err(RELEASED) => {
+                        self.cancel(s, "Released before output");
+                        return;
+                    }
+                    Err(EMERGENCY) => {
+                        s.stop("F12 pressed");
+                        return;
+                    }
+                    Err(FOCUS_LOST) => {
+                        self.cancel(s, "Focus changed before output");
+                        return;
                     }
                     Err(code) => {
                         s.stats.failed += 1;
@@ -164,18 +186,7 @@ impl Engine {
                         } else {
                             format!("0/1, Win32 {code}")
                         };
-                        let msg = match code {
-                            u32::MAX => "Cursor hidden",
-                            n if n == u32::MAX - 1 => "Cursor blocked or at screen edge",
-                            _ => "Cursor move failed",
-                        };
-                        s.stop(msg);
-                        s.status = if code < 65536 {
-                            format!("{msg} ({code})")
-                        } else {
-                            msg.into()
-                        };
-                        s.notice = Some(format!("⚠️ {msg}"));
+                        s.stop(&output_error(code));
                         return;
                     }
                 }
@@ -216,7 +227,7 @@ mod tests {
             }
             p
         }
-        fn send(&mut self, d: [i32; 2]) -> Result<(), u32> {
+        fn send(&mut self, d: [i32; 2], _expected: usize) -> Result<(), u32> {
             self.calls.push(d);
             self.error.map_or(Ok(()), Err)
         }
@@ -357,6 +368,74 @@ mod tests {
         r.hold(10);
         assert!(!r.s.armed);
         assert_eq!(r.m.calls.len(), 20)
+    }
+    #[test]
+    fn relative_motion_matches_attachment() {
+        for sign in [-1, 1] {
+            let mut r = Rig::new();
+            r.s.settings.burst_ms = 0.;
+            r.s.settings.vertical = 38. * sign as f64;
+            r.press();
+            r.hold(90);
+            assert_eq!(r.s.stats.requested, [0, 32 * sign]);
+            assert!(r.s.armed && r.s.running);
+            r.hold(10);
+            assert_eq!(r.s.stats.requested, [0, 36 * sign]);
+            assert!(r.m.calls.iter().all(|d| d[0] == 0 && d[1] == sign as i32));
+        }
+    }
+    #[test]
+    fn emergency_at_commit_disarms() {
+        let mut r = Rig::new();
+        r.m.error = Some(EMERGENCY);
+        r.press();
+        r.hold(10);
+        assert!(!r.s.armed);
+        assert_eq!(r.s.last_stop, "F12 pressed");
+        assert_eq!(r.m.calls.len(), 1);
+    }
+    #[test]
+    fn focus_loss_at_send_cancels_only_press() {
+        let mut r = Rig::new();
+        r.m.error = Some(FOCUS_LOST);
+        r.press();
+        r.hold(10);
+        assert!(r.s.armed && !r.s.running);
+        assert_eq!(r.m.calls.len(), 1);
+        assert_eq!(r.s.stats.failed, 0);
+    }
+    #[test]
+    fn late_release_requires_new_press_and_never_retries() {
+        let mut r = Rig::new();
+        r.m.error = Some(RELEASED);
+        r.press();
+        r.hold(100);
+        assert!(r.s.armed && !r.s.running);
+        assert_eq!(r.m.calls.len(), 1);
+        r.m.error = None;
+        r.hold(10);
+        assert_eq!(r.m.calls.len(), 1);
+        r.press();
+        r.hold(10);
+        assert!(r.s.stats.accepted > 0);
+    }
+    #[test]
+    fn repeated_window_switches_preserve_arm_and_isolate_presses() {
+        let mut r = Rig::new();
+        for id in 1..=100 {
+            r.m.p.window = id;
+            r.press();
+            r.hold(15);
+            let sent = r.s.stats.accepted;
+            assert!(sent > 0);
+            r.m.p.window = id + 1;
+            r.hold(10);
+            assert!(r.s.armed && !r.s.running);
+            assert_eq!(sent, r.s.stats.accepted);
+            r.press();
+            r.hold(10);
+            assert!(r.s.stats.accepted > sent);
+        }
     }
     #[test]
     fn rejected_send_disarms() {

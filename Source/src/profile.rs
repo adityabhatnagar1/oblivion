@@ -114,3 +114,11 @@ fn migration_and_tips() {
     assert_eq!(decode(text.as_bytes()).unwrap(), c);
     assert!(decode(text.replace("F7", "F12").as_bytes()).is_err());
 }
+
+#[test]
+fn edge_light_setting_is_optional_and_persistent() {
+    let mut c = decode(br#"{"version":1,"horizontal":0,"vertical":38,"ramp_ms":90}"#).unwrap();
+    assert!(c.edge_light);
+    c.edge_light = false;
+    assert!(!decode(encode(c).as_bytes()).unwrap().edge_light);
+}

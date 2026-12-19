@@ -1,6 +1,6 @@
-use crate::engine::{Desktop, Poll};
+use crate::engine::{Desktop, Poll, FOCUS_LOST, RELEASED};
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
 use windows_sys::Win32::{
     System::Threading::GetCurrentProcessId,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
@@ -30,11 +30,7 @@ impl Desktop for Windows {
         std::time::Instant::now()
     }
     fn poll(&mut self, key: u8) -> Poll {
-        let held = down(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
-            VK_RBUTTON
-        } else {
-            VK_LBUTTON
-        });
+        let held = primary_down();
         let window = if held { foreground() } else { 0 };
         Poll {
             window,
@@ -45,107 +41,72 @@ impl Desktop for Windows {
             stop: stop(),
         }
     }
-    fn send(&mut self, delta: [i32; 2]) -> Result<(), u32> {
-        if foreground() == 0 || stop() {
-            return Err(0);
+    fn send(&mut self, delta: [i32; 2], expected: usize) -> Result<(), u32> {
+        if expected == 0 || foreground() != expected {
+            return Err(FOCUS_LOST);
         }
-        move_visible(delta)
+        if !primary_down() {
+            return Err(RELEASED);
+        }
+        relative(delta)
     }
 }
-// Read the visible cursor immediately before and after each bounded move.
-// Never move a hidden cursor or retry against a confinement boundary.
-pub fn move_visible(delta: [i32; 2]) -> Result<(), u32> {
+fn primary_down() -> bool {
+    // Respect Windows primary-button swapping.
+    down(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    })
+}
+// Deadshot platform::send, with error reporting retained for Oblivion.
+fn relative(delta: [i32; 2]) -> Result<(), u32> {
+    let event = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: delta[0],
+                dy: delta[1],
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    if stop() {
+        return Err(crate::engine::EMERGENCY);
+    }
+    // SAFETY: the mouse tag matches the initialized union, and event lives
+    // through the synchronous call. Only relative motion is requested.
     unsafe {
-        let mut info = CURSORINFO {
-            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
-            ..Default::default()
-        };
         SetLastError(0);
-        if GetCursorInfo(&mut info) == 0 {
-            return Err(GetLastError());
-        }
-        if info.flags != CURSOR_SHOWING {
-            return Err(u32::MAX);
-        }
-        let p = info.ptScreenPos;
-        if stop() || SetCursorPos(p.x.saturating_add(delta[0]), p.y.saturating_add(delta[1])) == 0 {
-            return Err(GetLastError());
-        }
-        let mut end = p;
-        if GetCursorPos(&mut end) == 0 {
-            return Err(GetLastError());
-        }
-        if end.x == p.x && end.y == p.y {
-            return Err(u32::MAX - 1);
-        }
-        Ok(())
-    }
-}
-use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
-};
-#[derive(Default)]
-pub struct Tray {
-    owner: usize,
-    added: bool,
-}
-fn text<const N: usize>(s: &str) -> [u16; N] {
-    let mut a = [0; N];
-    for (out, c) in a.iter_mut().take(N - 1).zip(s.encode_utf16()) {
-        *out = c;
-    }
-    a
-}
-impl Tray {
-    pub fn capture(&mut self) {
-        // SAFETY: GetActiveWindow takes no arguments and returns a borrowed handle
-        // belonging to the calling UI thread. Retain only the app window.
-        if self.owner == 0 {
-            self.owner = unsafe { GetActiveWindow() } as usize;
-        }
-    }
-    fn data(&self) -> NOTIFYICONDATAW {
-        NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.owner as _,
-            uID: 1,
-            ..Default::default()
-        }
-    }
-    pub fn show(&mut self, message: &str) -> bool {
-        if self.owner == 0 {
-            return false;
-        }
-        let mut d = self.data();
-        // SAFETY: d is a properly sized x64 structure with NUL-terminated inline
-        // strings. LoadIconW returns a shared stock icon needing no destruction.
-        // The shell copies the data synchronously and no callback is registered.
-        unsafe {
-            d.uFlags = NIF_INFO;
-            d.dwInfoFlags = NIIF_INFO;
-            d.szInfoTitle = text("Oblivion");
-            d.szInfo = text(message);
-            if self.added && Shell_NotifyIconW(NIM_MODIFY, &d) != 0 {
-                return true;
-            }
-            d.uFlags = NIF_TIP | NIF_ICON;
-            d.szTip = text("Oblivion");
-            d.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1usize as _);
-            self.added = Shell_NotifyIconW(NIM_ADD, &d) != 0;
-            d.uFlags = NIF_INFO;
-            self.added && Shell_NotifyIconW(NIM_MODIFY, &d) != 0
+        if SendInput(1, &event, std::mem::size_of::<INPUT>() as i32) == 1 {
+            Ok(())
+        } else {
+            Err(GetLastError())
         }
     }
 }
-impl Drop for Tray {
-    fn drop(&mut self) {
-        // SAFETY: a stack-local initialized notification identifier is valid for
-        // this synchronous call. The shell tolerates a removed window or icon.
-        if self.added {
-            unsafe {
-                Shell_NotifyIconW(NIM_DELETE, &self.data());
-            }
+pub fn position() -> Option<[i32; 2]> {
+    let mut p = windows_sys::Win32::Foundation::POINT::default();
+    // SAFETY: writable POINT storage remains valid for the call.
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some([p.x, p.y])
+}
+pub fn check() -> Result<[i32; 2], String> {
+    let start = position().ok_or("Cannot read desktop cursor")?;
+    let mut info = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // Only offer a test while this app has keyboard focus and the cursor is visible.
+    unsafe {
+        if GetForegroundWindow().is_null()
+            || GetForegroundWindow() != GetActiveWindow()
+            || GetCursorInfo(&mut info) == 0
+            || info.flags != CURSOR_SHOWING
+        {
+            return Err("Focus Oblivion with the pointer visible".into());
         }
     }
+    relative([0, 24]).map_err(crate::engine::output_error)?;
+    Ok(start)
 }

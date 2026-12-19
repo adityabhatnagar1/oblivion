@@ -126,7 +126,7 @@ fn graph(u: &mut Ui, c: Settings) {
         u.horizontal_wrapped(|u| {
             u.colored_label(blue, format!("X  {:+.2}", end[0]));
             u.colored_label(INDIGO, format!("Y  {:+.2}", end[1]));
-            muted(u, "px after 1 s");
+            muted(u, "units after 1 s");
         });
     }
 }
@@ -157,7 +157,7 @@ fn motion(u: &mut Ui, s: &mut State) {
                 "Vertical",
                 &mut c.vertical,
                 -600.0..=600.,
-                " px/s",
+                " u/s",
                 "Positive moves down. Negative moves up.",
             );
             field(
@@ -165,7 +165,7 @@ fn motion(u: &mut Ui, s: &mut State) {
                 "Horizontal",
                 &mut c.horizontal,
                 -600.0..=600.,
-                " px/s",
+                " u/s",
                 "Positive moves right. Zero keeps X unchanged.",
             );
             field(
@@ -281,6 +281,13 @@ fn surprise(s: &mut State) {
     s.status = format!("{name}   ·   Save to keep");
 }
 fn content(u: &mut Ui, s: &mut State) {
+    #[cfg(windows)]
+    if let Some((time, start)) = s.probe {
+        if time.elapsed() >= Duration::from_millis(160) {
+            s.probe = None;
+            s.status = probe_report(start, platform::position());
+        }
+    }
     u.set_min_width(340.);
     u.horizontal_wrapped(|u| header(u, s));
     u.add_space(6.);
@@ -301,7 +308,7 @@ fn content(u: &mut Ui, s: &mut State) {
         u.add_space(6.);
         u.horizontal_wrapped(|u| {
             if u.add_enabled(
-                s.capture == 0,
+                s.capture == 0 && s.probe.is_none(),
                 Button::new(title(
                     &format!(
                         "{}    {}",
@@ -346,16 +353,19 @@ fn content(u: &mut Ui, s: &mut State) {
                     };
                     s.status = "Defaults restored".into();
                 }
-                if u.button("Check cursor")
-                    .on_hover_text("Move the visible cursor down 24 pixels once")
+                if u.add_enabled(s.probe.is_none(), Button::new("Check cursor"))
+                    .on_hover_text("Send 24 relative units down once. Keep the mouse still.")
                     .clicked()
                 {
                     #[cfg(windows)]
                     {
-                        s.status = match platform::move_visible([0, 24]) {
-                            Ok(()) => "Cursor movement observed".into(),
-                            Err(_) => "Cursor unavailable or confined".into(),
-                        };
+                        match platform::check() {
+                            Ok(start) => {
+                                s.probe = Some((Instant::now(), start));
+                                s.status = "Accepted. Checking movement...".into();
+                            }
+                            Err(e) => s.status = e,
+                        }
                     }
                 }
             });
@@ -421,4 +431,24 @@ fn header(u: &mut Ui, s: &mut State) {
             s.page = i;
         }
     }
+}
+
+fn probe_report(start: [i32; 2], end: Option<[i32; 2]>) -> String {
+    match end {
+        None => "Accepted. Cursor position unavailable.".into(),
+        Some(p) if p == start => {
+            "Accepted, no visible travel. Try away from the screen edge.".into()
+        }
+        Some(p) => format!(
+            "Observed  X {:+}   Y {:+} px",
+            i64::from(p[0]) - i64::from(start[0]),
+            i64::from(p[1]) - i64::from(start[1])
+        ),
+    }
+}
+#[test]
+fn probe_reports_observation() {
+    assert!(probe_report([0, 0], None).contains("unavailable"));
+    assert!(probe_report([3, 4], Some([3, 4])).contains("no visible travel"));
+    assert!(probe_report([3, 4], Some([3, 28])).contains("+24"));
 }
